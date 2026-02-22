@@ -55,6 +55,7 @@ export LLM_MODEL=MiniMax-M2.5
 export SMTP_HOST=smtp.gmail.com
 export SMTP_PORT=587
 export SMTP_FROM=your-email@gmail.com
+export SMTP_FROM_NAME="DevKit WatchBot"
 export SMTP_PASSWORD="xxxx xxxx xxxx xxxx"  # Gmail 应用专用密码
 ```
 
@@ -312,7 +313,7 @@ journalctl -u newsbot --since "1 hour ago" | grep -E "INFO|ERROR"
 
 NewsBot 和 DevKit 在每次 LLM 调用后输出 token 消耗和成本：
 
-```
+```text
 📊 Tokens: 1234 in / 567 out | Cost: $0.0012
 ```
 
@@ -338,6 +339,7 @@ NewsBot 和 DevKit 在每次 LLM 调用后输出 token 消耗和成本：
 | `SMTP_HOST` | NewsBot, WatchBot | — | SMTP 服务器 |
 | `SMTP_PORT` | NewsBot, WatchBot | `587` | SMTP 端口 (587=STARTTLS, 465=TLS) |
 | `SMTP_FROM` | NewsBot, WatchBot | — | 发送者邮箱 |
+| `SMTP_FROM_NAME` | NewsBot, WatchBot | `DevKit WatchBot` | 发件人显示名称 |
 | `SMTP_PASSWORD` | NewsBot, WatchBot | — | SMTP 密码/应用专用密码 |
 | `SMTP_TO` | NewsBot | — | 默认收件人（推荐用 subscribe 命令） |
 | `GOOGLE_API_KEY` | WatchBot | — | Google Custom Search API 密钥 |
