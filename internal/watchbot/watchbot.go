@@ -110,39 +110,30 @@ func (gp *GlobalPipeline) RunCheck(ctx context.Context) error {
 			continue
 		}
 
-		// 2. Apply Smart Alerts Filtering
+		// 2. Fetch User Rules and Group by Target
 		rules, err := gp.store.GetUserAlertRules(ctx, u.ID)
 		if err != nil {
 			gp.logger.Error("failed to get alert rules", "user", u.Email, "error", err)
 			continue
 		}
 
-		filteredUserChanges := filterByAlertRules(userChanges, rules)
-		if len(filteredUserChanges) == 0 {
+		targetGroups := groupChangesByTarget(userChanges, rules, u.Email)
+		if len(targetGroups) == 0 {
 			gp.logger.Info("changes filtered out by smart alerts", "email", u.Email)
 			continue
 		}
 
-		// Compose one digest message (use WatchBot email formatter)
-		formatter := notify.NewWatchEmailFormatter()
-		msg := ComposeDigest(filteredUserChanges, u, formatter)
-
-		// Send via email
-		if gp.dispatcher != nil && gp.dispatcher.EmailConfig().SMTPHost != "" {
-			emailNotifier := notify.NewEmailNotifierForRecipient(gp.dispatcher.EmailConfig(), u.Email)
-			if err := emailNotifier.Send(ctx, msg); err != nil {
-				gp.logger.Error("email send failed", "email", u.Email, "error", err)
+		for target, changes := range targetGroups {
+			notifier := GetNotifier(target.TargetType)
+			if notifier != nil {
+				if err := notifier.Send(ctx, target.TargetID, changes, u, gp.dispatcher); err != nil {
+					gp.logger.Error("notify failed", "targetType", target.TargetType, "targetID", target.TargetID, "error", err)
+				} else {
+					gp.logger.Info("digest sent", "targetType", target.TargetType, "targetID", target.TargetID, "changes", len(changes))
+				}
 			} else {
-				gp.logger.Info("digest sent", "email", u.Email, "changes", len(filteredUserChanges))
+				gp.logger.Warn("unknown notifier type", "targetType", target.TargetType)
 			}
-		} else if len(gp.channels) > 0 {
-			// Fallback to dispatcher channels (Telegram)
-			if err := gp.dispatcher.Dispatch(ctx, gp.channels, msg); err != nil {
-				gp.logger.Error("notify failed", "email", u.Email, "error", err)
-			}
-		} else {
-			// stdout fallback
-			fmt.Printf("\n📧 → %s\n%s\n", u.Email, msg.Body)
 		}
 	}
 
@@ -233,6 +224,20 @@ func (gp *GlobalPipeline) checkPage(ctx context.Context, page PageWithMeta) (*Ch
 	}
 
 	currentContent := result.CleanText
+
+	// Filter out invalid/CAPTCHA contents directly to prevent them from corrupting the diff history.
+	if result.StatusCode == 403 || result.StatusCode == 429 || result.StatusCode >= 500 {
+		gp.logger.Warn("fetch returned error status, skipping change check", "url", page.URL, "status", result.StatusCode)
+		return nil, nil // Error during fetch, do not save snapshot or check for changes
+	}
+	if strings.Contains(currentContent, "Target URL returned error 403: Forbidden") ||
+		strings.Contains(currentContent, "Just a moment...") ||
+		strings.Contains(currentContent, "Cloudflare") ||
+		len(currentContent) < 100 {
+		gp.logger.Warn("fetch returned CAPTCHA/Challenge page, skipping change check", "url", page.URL)
+		return nil, nil // Do not save this noise
+	}
+
 	checksum := fmt.Sprintf("%x", sha256.Sum256([]byte(currentContent)))
 
 	// Update last checked
@@ -302,6 +307,17 @@ func (gp *GlobalPipeline) checkPage(ctx context.Context, page PageWithMeta) (*Ch
 	// LLM analysis
 	analysis, severity := gp.analyzeDiff(ctx, page, diff)
 
+	// Deduplication: if the exact same analysis was generated last time, do not notify the user again.
+	// This handles cases where dynamic page elements cause diffs, but the commercial meaning is identical.
+	lastChange, err := gp.store.GetLatestChange(ctx, page.ID)
+	if err == nil && lastChange != nil {
+		if lastChange.Analysis == analysis && lastChange.Severity == severity {
+			gp.logger.Info("identical LLM analysis generated, suppressing duplicate change", "page", page.URL)
+			// Still update the last_checked_at and snapshot but DO NOT return a Change to the notifier
+			return nil, nil
+		}
+	}
+
 	// Save change
 	changeID, _ := gp.store.SaveChange(ctx, page.ID, oldSnapID, newSnapID,
 		severity, analysis, diff.Unified, diff.Stats.Additions, diff.Stats.Deletions)
@@ -331,7 +347,7 @@ func (gp *GlobalPipeline) analyzeDiff(ctx context.Context, page PageWithMeta, di
 		return diff.Summary(), "important"
 	}
 
-	prompt := fmt.Sprintf(`分析 "%s"（%s 页面）的变更，直接列出核心变化。
+	prompt := fmt.Sprintf(`分析 "%s"（%s 页面）的变更，直接列出核心商业变化。
 
 变更统计：+%d / -%d 行
 
@@ -339,11 +355,13 @@ Diff：
 %s
 
 【严格格式要求】
-1. 禁止写任何前缀、开场白、总结语（如"分析如下""总结"等），第一个字必须是"•"
-2. 用 2-5 个 • 要点列出最重要的具体变化
-3. 必须写明具体的模型名称、价格数字、版本号、功能名等关键细节
-4. 中文，每个要点一行，总计 300 字以内
-5. 最后一行单独写：影响评级：CRITICAL 或 IMPORTANT 或 MINOR`,
+扮演资深商业战略分析师。你的目标是过滤噪音，只提取有商业价值的情报。
+1. 若变动只是：导航栏调整、UI代码重构、CSS更改、无意义的文案微调、Footer链接变动等，请直接返回 "目前仅检测到无商业价值的常规页面维护。"
+2. 若检测到：未发布/新产品的增删、价格体系变动、核心额度升降、新功能上线等，请按以下格式提取：
+   - 禁止任何废话或前缀，第一个字必须是"•"
+   - 用 2-5 个 • 要点列出具体的商业变化（务必标明具体模型名称、价格数字、功能名）
+3. 中文输出，总字数 300 字内。
+4. 最后一行必须单独写（独立一行）：影响评级：CRITICAL (价格/重大变动) 或 IMPORTANT (小功能) 或 MINOR (全是噪音)`,
 		page.CompetitorName, page.PageType,
 		diff.Stats.Additions, diff.Stats.Deletions,
 		truncate(diff.Unified, 4000),
@@ -352,7 +370,7 @@ Diff：
 	resp, err := gp.llmClient.Generate(ctx, &llm.Request{
 		Messages:    []llm.Message{{Role: "user", Content: prompt}},
 		MaxTokens:   8192,
-		Temperature: 0.3,
+		Temperature: 0.1, // Lower temperature for more analytical precision
 	})
 	if err != nil {
 		gp.logger.Warn("LLM analysis failed", "error", err)
@@ -415,17 +433,34 @@ func truncate(s string, maxLen int) string {
 	return s[:maxLen] + "\n... (truncated)"
 }
 
-// filterByAlertRules evaluates whether changes should trigger a notification based on user-defined Smart Alerts.
-// If the user has no active rules, we apply the default behavior: alert on everything.
-// If rules are defined, a change is included only if it matches at least one active rule.
-func filterByAlertRules(changes []Change, rules []AlertRule) []Change {
+// deliveryTarget uniquely identifies a notification destination.
+type deliveryTarget struct {
+	TargetType string
+	TargetID   string
+}
+
+// groupChangesByTarget evaluates whether changes should trigger a notification based on user-defined Smart Alerts.
+// If the user has no active rules, we apply the default behavior: alert on everything via email to the primary account.
+// If rules are defined, a change is included only if it matches at least one active rule, and is routed to that rule's specific webhook/email target.
+func groupChangesByTarget(changes []Change, rules []AlertRule, defaultEmail string) map[deliveryTarget][]Change {
 	if len(rules) == 0 {
-		return changes // Default: no rules means notify on everything
+		var filtered []Change
+		for _, c := range changes {
+			if strings.ToLower(c.Severity) != "minor" {
+				filtered = append(filtered, c)
+			}
+		}
+		if len(filtered) == 0 {
+			return nil
+		}
+		return map[deliveryTarget][]Change{
+			{TargetType: "email", TargetID: defaultEmail}: filtered,
+		}
 	}
 
-	var filtered []Change
+	grouped := make(map[deliveryTarget]map[int]Change) // map to deduplicate changes per target
+
 	for _, c := range changes {
-		matched := false
 		for _, r := range rules {
 			// Step 1: Check if rule applies to this competitor (if specified)
 			if r.CompetitorID != nil && *r.CompetitorID != c.CompetitorID {
@@ -433,6 +468,7 @@ func filterByAlertRules(changes []Change, rules []AlertRule) []Change {
 			}
 
 			// Step 2: Check rule logic
+			matched := false
 			switch strings.ToLower(r.RuleType) {
 			case "severity":
 				// E.g. RuleValue == "critical|important" or exact match
@@ -450,12 +486,20 @@ func filterByAlertRules(changes []Change, rules []AlertRule) []Change {
 			}
 
 			if matched {
-				break // One matching rule is sufficient to trigger the alert for this change
+				target := deliveryTarget{TargetType: r.TargetType, TargetID: r.TargetID}
+				if grouped[target] == nil {
+					grouped[target] = make(map[int]Change)
+				}
+				grouped[target][c.ID] = c
 			}
 		}
-		if matched {
-			filtered = append(filtered, c)
+	}
+
+	result := make(map[deliveryTarget][]Change)
+	for t, m := range grouped {
+		for _, c := range m {
+			result[t] = append(result[t], c)
 		}
 	}
-	return filtered
+	return result
 }

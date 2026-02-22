@@ -143,9 +143,11 @@ func (s *Server) handleNewsFeed() http.HandlerFunc {
 func (s *Server) handleNewsBotSubscribe() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			TargetType string `json:"target_type"`
-			TargetID   string `json:"target_id"`
-			Languages  string `json:"languages"`
+			TargetType   string `json:"target_type"`
+			TargetID     string `json:"target_id"`
+			Languages    string `json:"languages"`
+			DeliveryTime string `json:"delivery_time"`
+			Timezone     string `json:"timezone"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -174,8 +176,15 @@ func (s *Server) handleNewsBotSubscribe() http.HandlerFunc {
 			req.Languages = "en"
 		}
 
+		if req.DeliveryTime == "" {
+			req.DeliveryTime = "08:00"
+		}
+		if req.Timezone == "" {
+			req.Timezone = "UTC"
+		}
+
 		// Save subscriber into DB
-		if err := s.newsbotStore.AddSubscriber(r.Context(), userID, req.TargetType, req.TargetID, req.Languages); err != nil {
+		if err := s.newsbotStore.AddSubscriber(r.Context(), userID, req.TargetType, req.TargetID, req.Languages, req.DeliveryTime, req.Timezone); err != nil {
 			s.logger.Error("Failed to add NewsBot subscriber", "error", err)
 			respondError(w, http.StatusInternalServerError, "Failed to subscribe")
 			return

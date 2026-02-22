@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RobinCoderZhao/devkit-suite/internal/watchbot/tools"
 	"github.com/RobinCoderZhao/devkit-suite/pkg/llm"
 )
 
@@ -21,6 +22,7 @@ type Resolver struct {
 	googleAPIKey string
 	googleCX     string // Custom Search Engine ID
 	bingAPIKey   string
+	braveAPIKey  string
 	logger       *slog.Logger
 }
 
@@ -29,6 +31,7 @@ type ResolverConfig struct {
 	GoogleAPIKey string
 	GoogleCX     string
 	BingAPIKey   string
+	BraveAPIKey  string
 }
 
 // NewResolver creates a new URL resolver.
@@ -38,6 +41,7 @@ func NewResolver(llmClient llm.Client, cfg ResolverConfig) *Resolver {
 		googleAPIKey: cfg.GoogleAPIKey,
 		googleCX:     cfg.GoogleCX,
 		bingAPIKey:   cfg.BingAPIKey,
+		braveAPIKey:  cfg.BraveAPIKey,
 		logger:       slog.Default(),
 	}
 }
@@ -96,7 +100,25 @@ func (r *Resolver) Resolve(ctx context.Context, input string) (*ResolveResult, e
 		return result, nil
 	}
 
-	// Layer 2: Google Custom Search
+	// Layer 2: Brave Web Search
+	if r.braveAPIKey != "" {
+		r.logger.Info("resolving via Brave", "product", productName)
+		searchURL, err := r.searchBrave(ctx, productName)
+		if err == nil && searchURL != "" {
+			return &ResolveResult{
+				Name:       productName,
+				URLs:       []string{searchURL},
+				PageType:   GuessPageType(searchURL),
+				Confidence: "high",
+				Source:     "brave",
+			}, nil
+		}
+		if err != nil {
+			r.logger.Warn("Brave search failed", "error", err)
+		}
+	}
+
+	// Layer 3: Google Custom Search
 	if r.googleAPIKey != "" && r.googleCX != "" {
 		r.logger.Info("resolving via Google", "product", productName)
 		searchURL, err := r.searchGoogle(ctx, productName)
@@ -201,6 +223,24 @@ func (r *Resolver) searchGoogle(ctx context.Context, productName string) (string
 		url.QueryEscape(query), r.googleAPIKey, r.googleCX)
 
 	return r.fetchSearchResult(ctx, apiURL, "google")
+}
+
+// searchBrave uses Brave Search API via our new Tool implementation.
+func (r *Resolver) searchBrave(ctx context.Context, productName string) (string, error) {
+	searchTool := tools.NewBraveSearchTool(r.braveAPIKey)
+	query := fmt.Sprintf(`{"query": "%s official documentation site", "count": 3}`, productName)
+	resStr, err := searchTool.Execute(ctx, query)
+	if err != nil {
+		return "", err
+	}
+	var results []tools.SearchResult
+	if err := json.Unmarshal([]byte(resStr), &results); err != nil {
+		return "", err
+	}
+	if len(results) > 0 {
+		return results[0].URL, nil
+	}
+	return "", nil
 }
 
 // searchBing uses Bing Web Search API to find a URL.
@@ -325,7 +365,7 @@ func (r *Resolver) searchBingAdvanced(ctx context.Context, query string, count i
 
 // DiscoverDomainTargets accepts a raw domain name, concurrently spins out multiple precise Bing queries,
 // aggregates results, and evaluates commercial value tightly against an LLM.
-func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]TargetSuggestion, error) {
+func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain, hintName string) ([]TargetSuggestion, string, error) {
 	// Sanitize domain
 	domain = strings.TrimPrefix(domain, "http://")
 	domain = strings.TrimPrefix(domain, "https://")
@@ -334,9 +374,13 @@ func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]
 		domain = domain[:idx]
 	}
 
+	if r.braveAPIKey != "" {
+		return r.discoverAgentLoop(ctx, domain, hintName)
+	}
+
 	if r.bingAPIKey == "" {
 		r.logger.Warn("Bing API key not found, falling back to pure LLM URL guessing for discovery", "domain", domain)
-		return r.fallbackLLMDiscovery(ctx, domain)
+		return r.fallbackLLMDiscovery(ctx, domain, hintName)
 	}
 
 	queries := []string{
@@ -380,7 +424,7 @@ func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]
 	}
 
 	if len(allResults) == 0 {
-		return nil, fmt.Errorf("no results found for domain %s", domain)
+		return nil, domain, fmt.Errorf("no results found for domain %s", domain)
 	}
 
 	// Limit to top 15 candidates to save LLM tokens and keep context manageable
@@ -405,17 +449,20 @@ func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]
 候选网页列表：
 %s
 
-请分析上述网页，仅提取出高监控价值的页面。
-强制按照以下严格的 JSON 数组格式返回（不要包含任何 Markdown 代码块标签，如 %s，直接输出数组）：
-[
-  {
-    "url": "网址",
-    "title": "网页标题",
-    "category": "pricer" (注: 只能是 pricer/changelog/docs),
-    "confidence": 95,
-    "reasoning": "入选理由"
-  }
-]`, domain, itemsBuilder.String(), "```json")
+请分析上述网页，仅提取出高监控价值的页面。不仅要提供数组，更要单独总结这批网页所属的公司主体的官方商业名称（如 Aliyun, Stripe, 飞书 等）。
+强制按照以下严格的 JSON 格式返回（不要包含任何 Markdown 代码块标签，如 %s，直接输出 JSON 对象）：
+{
+  "company_name": "获取到的公司商业名称",
+  "suggestions": [
+    {
+      "url": "网址",
+      "title": "网页标题",
+      "category": "pricer" (注: 只能是 pricer/changelog/docs),
+      "confidence": 95,
+      "reasoning": "入选理由"
+    }
+  ]
+}`, domain, itemsBuilder.String(), "```json")
 
 	resp, err := r.llmClient.Generate(ctx, &llm.Request{
 		System:      "Output raw JSON array only, without markdown formatting.",
@@ -425,7 +472,7 @@ func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]
 		JSONMode:    true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, domain, err
 	}
 
 	content := strings.TrimSpace(resp.Content)
@@ -434,25 +481,148 @@ func (r *Resolver) DiscoverDomainTargets(ctx context.Context, domain string) ([]
 	content = strings.TrimSuffix(content, "```")
 	content = strings.TrimSpace(content)
 
-	var suggestions []TargetSuggestion
-	if err := json.Unmarshal([]byte(content), &suggestions); err != nil {
+	type DiscoveredResult struct {
+		CompanyName string             `json:"company_name"`
+		Suggestions []TargetSuggestion `json:"suggestions"`
+	}
+
+	var dResult DiscoveredResult
+	if err := json.Unmarshal([]byte(content), &dResult); err != nil {
 		r.logger.Error("failed to parse discovery agent json response", "error", err, "content", content)
 		// Try to fallback
-		return nil, fmt.Errorf("JSON parse failed: %v", err)
+		return nil, domain, fmt.Errorf("JSON parse failed: %v", err)
 	}
 
 	var finalSuggestions []TargetSuggestion
-	for _, sug := range suggestions {
+	for _, sug := range dResult.Suggestions {
 		if sug.Confidence >= 80 && strings.Contains(sug.URL, domain) {
 			finalSuggestions = append(finalSuggestions, sug)
 		}
 	}
 
-	return finalSuggestions, nil
+	finalName := dResult.CompanyName
+	if finalName == "" {
+		finalName = hintName
+	}
+	if finalName == "" {
+		finalName = domain
+	}
+
+	return finalSuggestions, finalName, nil
+}
+
+func (r *Resolver) discoverAgentLoop(ctx context.Context, domain, hintName string) ([]TargetSuggestion, string, error) {
+	r.logger.Info("starting LLM discovery agent loop with brave search", "domain", domain)
+	searchTool := tools.NewBraveSearchTool(r.braveAPIKey)
+
+	sysPrompt := fmt.Sprintf(`你是严苛的 B2B 商业情报数据分析师。你的任务是发现 %s 域名下最具监控价值的商业页面。
+你可以调用 web_search 函数来获取网页清单。重点寻找产品的 Pricing/价格, Release Notes/Changelog/版本更新, 或是 API Reference/开发者文档。
+必须寻找上述三类 URL。如果一次搜索未找到好的结果，你可以执行下一次 web_search。
+在收集到所有满意的 URL 后，直接输出最终审核清单。
+
+要求屏蔽：
+- 博客文章 (Blog posts)、媒体通稿 (PR News)。
+- 官网大首页、关于我们、联系我们。
+- 且确保返回的最终结果都是针对该目标的（含有 %s）。
+
+只输出高监控价值的页面。并从收集的信息中提炼该公司的正确商业化名称。
+强制按照以下 JSON 对象格式返回最后结论（不要返回 Markdown block）：
+{
+  "company_name": "获取到的公司名, 比如 Aliyun",
+  "suggestions": [
+    {
+      "url": "网址",
+      "title": "网页标题",
+      "category": "pricer" (注: 只能是 pricer/changelog/docs),
+      "confidence": 95,
+      "reasoning": "入选理由"
+    }
+  ]
+}`, domain, domain)
+
+	messages := []llm.Message{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: fmt.Sprintf("请帮我调查 %s，调用工具搜寻 pricing、changelog、和 api docs。搜集完毕后输出结果JSON。", domain)},
+	}
+
+	maxTurns := 5
+	for i := 0; i < maxTurns; i++ {
+		resp, err := r.llmClient.Generate(ctx, &llm.Request{
+			Messages:    messages,
+			Tools:       []llm.Tool{searchTool.GetLLMTool()},
+			MaxTokens:   2000,
+			Temperature: 0.1,
+		})
+		if err != nil {
+			return nil, domain, err
+		}
+
+		messages = append(messages, llm.Message{
+			Role:      "assistant",
+			Content:   resp.Content,
+			ToolCalls: resp.ToolCalls,
+		})
+
+		if len(resp.ToolCalls) > 0 {
+			// Execute tools
+			for _, tc := range resp.ToolCalls {
+				if tc.Function.Name == "web_search" {
+					r.logger.Info("agent invoking search tool", "args", tc.Function.Arguments)
+					toolOut, err := searchTool.Execute(ctx, tc.Function.Arguments)
+					if err != nil {
+						toolOut = fmt.Sprintf("{\"error\": \"%v\"}", err)
+						r.logger.Warn("tool execution failed", "error", err)
+					}
+					messages = append(messages, llm.Message{
+						Role:       "tool",
+						Content:    toolOut,
+						ToolCallID: tc.ID,
+					})
+				}
+			}
+			continue
+		}
+
+		content := strings.TrimSpace(resp.Content)
+		content = strings.TrimPrefix(content, "```json")
+		content = strings.TrimPrefix(content, "```")
+		content = strings.TrimSuffix(content, "```")
+		content = strings.TrimSpace(content)
+
+		type AgentLoopResult struct {
+			CompanyName string             `json:"company_name"`
+			Suggestions []TargetSuggestion `json:"suggestions"`
+		}
+
+		var loopResult AgentLoopResult
+		if err := json.Unmarshal([]byte(content), &loopResult); err != nil {
+			r.logger.Error("failed to parse discovery agent json response", "error", err, "content", content)
+			return nil, domain, fmt.Errorf("JSON parse failed: %v", err)
+		}
+
+		var finalSuggestions []TargetSuggestion
+		for _, sug := range loopResult.Suggestions {
+			if sug.Confidence >= 80 && strings.Contains(sug.URL, domain) {
+				finalSuggestions = append(finalSuggestions, sug)
+			}
+		}
+
+		finalName := loopResult.CompanyName
+		if finalName == "" {
+			finalName = hintName
+		}
+		if finalName == "" {
+			finalName = domain
+		}
+
+		return finalSuggestions, finalName, nil
+	}
+
+	return nil, domain, fmt.Errorf("agent loop exceeded max turns without producing final JSON output")
 }
 
 // fallbackLLMDiscovery generates domain monitoring targets purely using LLM when no Search APIs are available.
-func (r *Resolver) fallbackLLMDiscovery(ctx context.Context, domain string) ([]TargetSuggestion, error) {
+func (r *Resolver) fallbackLLMDiscovery(ctx context.Context, domain, hintName string) ([]TargetSuggestion, string, error) {
 	prompt := fmt.Sprintf(`你是一名资深的 B2B 商业情报数据分析师。由于搜索引擎不可用，你需要凭借你的知识，推测并补全目标域名下的监控价值页面。
 
 目标域名：%s
@@ -477,7 +647,7 @@ func (r *Resolver) fallbackLLMDiscovery(ctx context.Context, domain string) ([]T
 		JSONMode:    true,
 	})
 	if err != nil {
-		return nil, err
+		return nil, domain, err
 	}
 
 	content := strings.TrimSpace(resp.Content)
@@ -489,8 +659,8 @@ func (r *Resolver) fallbackLLMDiscovery(ctx context.Context, domain string) ([]T
 	var suggestions []TargetSuggestion
 	if err := json.Unmarshal([]byte(content), &suggestions); err != nil {
 		r.logger.Error("failed to parse fallback LLM discovery response", "error", err, "content", content)
-		return nil, fmt.Errorf("JSON parse failed: %v", err)
+		return nil, domain, fmt.Errorf("JSON parse failed: %v", err)
 	}
 
-	return suggestions, nil
+	return suggestions, domain, nil
 }

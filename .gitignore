@@ -8,6 +8,9 @@ bin/
 # Data
 data/
 
+# Frontend Source Code
+frontend/
+
 # Secrets
 .env
 .env.*.bak

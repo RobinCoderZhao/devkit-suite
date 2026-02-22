@@ -42,14 +42,17 @@ func newOpenAIClient(cfg Config) (Client, error) {
 type openaiRequest struct {
 	Model          string                `json:"model"`
 	Messages       []openaiMessage       `json:"messages"`
+	Tools          []Tool                `json:"tools,omitempty"`
 	MaxTokens      int                   `json:"max_tokens,omitempty"`
 	Temperature    float64               `json:"temperature,omitempty"`
 	ResponseFormat *openaiResponseFormat `json:"response_format,omitempty"`
 }
 
 type openaiMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 }
 
 type openaiResponseFormat struct {
@@ -60,8 +63,9 @@ type openaiResponse struct {
 	ID      string `json:"id"`
 	Choices []struct {
 		Message struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
+			Role      string     `json:"role"`
+			Content   string     `json:"content"`
+			ToolCalls []ToolCall `json:"tool_calls,omitempty"`
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
@@ -89,12 +93,18 @@ func (c *openaiClient) Generate(ctx context.Context, req *Request) (*Response, e
 		messages = append(messages, openaiMessage{Role: "system", Content: req.System})
 	}
 	for _, m := range req.Messages {
-		messages = append(messages, openaiMessage{Role: m.Role, Content: m.Content})
+		messages = append(messages, openaiMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			ToolCallID: m.ToolCallID,
+			ToolCalls:  m.ToolCalls,
+		})
 	}
 
 	oReq := openaiRequest{
 		Model:    c.cfg.Model,
 		Messages: messages,
+		Tools:    req.Tools,
 	}
 
 	if req.MaxTokens > 0 {

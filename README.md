@@ -23,10 +23,12 @@ DevKit Suite has evolved from standalone CLI scripts into a centralized, beautif
 ## ✨ Key SaaS Features
 
 1. **Frictionless Onboarding**: Sign up and select an industry to instantly auto-provision curated competitors to track.
-2. **Global Battlecards**: A high-level, dashboard matrix visualizing all tracked competitors and their severity scores for the week.
-3. **Smart Timeline & Diff Viewer**: Drill down into specific competitor changes. See the exact HTML/Text diffs side-by-side with an LLM-generated tactical breakdown.
-4. **Smart Alerts**: Pro users can define custom alert rules (e.g., `Severity >= High` or `Contains "pricing"`).
-5. **Stripe Integration**: Automated checkout sessions, subscription tier gatekeeping, and lifecycle webhooks.
+2. **WatchBot Domain Discovery Agent**: AI-powered discovery of competitor pages (Pricing, API Docs, Changelogs) via Bing Search and GPT-4o-mini classification.
+3. **Global Battlecards**: A high-level, dashboard matrix visualizing all tracked competitors and their severity scores for the week.
+4. **Smart Timeline & Diff Viewer**: Drill down into specific competitor changes. See the exact HTML/Text diffs side-by-side with an LLM-generated tactical breakdown.
+5. **Unified Settings Control Center**: Centralized profile tracking, Notification/Webhook targeting (Email, Slack, Feishu), and Billing state machines.
+6. **Smart Alerts**: Pro users can define custom alert rules (e.g., `Severity >= High` or `Contains "pricing"`).
+7. **Hybrid Payment Gateways**: Stripe (Credit Cards/Subscriptions) and Alipay (QR Code buyouts) with automated lifecycle webhooks and downgrade state machines.
 
 ---
 
@@ -62,9 +64,9 @@ devkit-suite/
 git clone https://github.com/RobinCoderZhao/devkit-suite.git
 cd devkit-suite
 
-# Set up configuration
+# Set up configuration (copy .env.example)
 cp .env.example .env
-# Edit .env with your LLM_API_KEY, STRIPE_SECRET_KEY, etc.
+# Edit .env with your LLM_API_KEY, STRIPE_SECRET_KEY, ALIPAY_APP_ID, etc.
 
 # Run the API server
 go run ./cmd/api

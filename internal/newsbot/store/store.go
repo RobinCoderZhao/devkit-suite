@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS subscribers (
     target_id   TEXT NOT NULL,
     languages   TEXT NOT NULL DEFAULT 'zh',
     active      INTEGER DEFAULT 1,
+    delivery_time TEXT NOT NULL DEFAULT '08:00',
+    timezone    TEXT NOT NULL DEFAULT 'UTC',
+    last_delivered_at TIMESTAMP,
     created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(target_type, target_id)
 );
@@ -58,13 +61,16 @@ CREATE INDEX IF NOT EXISTS idx_digests_date ON digests(date);
 
 // Subscriber represents a notification subscriber.
 type Subscriber struct {
-	ID         int       `json:"id"`
-	UserID     int       `json:"user_id"`
-	TargetType string    `json:"target_type"`
-	TargetID   string    `json:"target_id"`
-	Languages  string    `json:"languages"` // comma-separated: "zh,en"
-	Active     bool      `json:"active"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID              int        `json:"id"`
+	UserID          int        `json:"user_id"`
+	TargetType      string     `json:"target_type"`
+	TargetID        string     `json:"target_id"`
+	Languages       string     `json:"languages"` // comma-separated: "zh,en"
+	Active          bool       `json:"active"`
+	DeliveryTime    string     `json:"delivery_time"`
+	Timezone        string     `json:"timezone"`
+	LastDeliveredAt *time.Time `json:"last_delivered_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 // LanguageList returns the subscriber's languages as a slice.
@@ -185,12 +191,12 @@ func (s *Store) GetArticleCount(ctx context.Context) (int, error) {
 // --- Subscriber Management ---
 
 // AddSubscriber adds or updates a subscriber.
-func (s *Store) AddSubscriber(ctx context.Context, userID int, targetType, targetID, languages string) error {
+func (s *Store) AddSubscriber(ctx context.Context, userID int, targetType, targetID, languages, deliveryTime, timezone string) error {
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO subscribers (user_id, target_type, target_id, languages, active)
-		VALUES (?, ?, ?, ?, 1)
-		ON CONFLICT(target_type, target_id) DO UPDATE SET user_id = ?, languages = ?, active = 1
-	`, userID, targetType, targetID, languages, userID, languages)
+		INSERT INTO subscribers (user_id, target_type, target_id, languages, active, delivery_time, timezone)
+		VALUES (?, ?, ?, ?, 1, ?, ?)
+		ON CONFLICT(target_type, target_id) DO UPDATE SET user_id = ?, languages = ?, delivery_time = ?, timezone = ?, active = 1
+	`, userID, targetType, targetID, languages, deliveryTime, timezone, userID, languages, deliveryTime, timezone)
 	return err
 }
 
@@ -213,7 +219,7 @@ func (s *Store) RemoveSubscriberByTarget(ctx context.Context, targetType, target
 // GetUserSubscribers retrieves all active subscribers for a specific user.
 func (s *Store) GetUserSubscribers(ctx context.Context, userID int) ([]Subscriber, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, target_type, target_id, languages, active, created_at 
+		SELECT id, user_id, target_type, target_id, languages, active, delivery_time, timezone, last_delivered_at, created_at 
 		FROM subscribers WHERE active = 1 AND user_id = ?
 	`, userID)
 	if err != nil {
@@ -224,7 +230,7 @@ func (s *Store) GetUserSubscribers(ctx context.Context, userID int) ([]Subscribe
 	var subs []Subscriber
 	for rows.Next() {
 		var sub Subscriber
-		if err := rows.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.CreatedAt); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.DeliveryTime, &sub.Timezone, &sub.LastDeliveredAt, &sub.CreatedAt); err != nil {
 			continue
 		}
 		subs = append(subs, sub)
@@ -234,9 +240,9 @@ func (s *Store) GetUserSubscribers(ctx context.Context, userID int) ([]Subscribe
 
 // GetSubscriber returns a specific subscriber by target_type and target_id.
 func (s *Store) GetSubscriber(ctx context.Context, targetType, targetID string) (*Subscriber, error) {
-	row := s.db.QueryRowContext(ctx, "SELECT id, user_id, target_type, target_id, languages, active, created_at FROM subscribers WHERE target_type = ? AND target_id = ?", targetType, targetID)
+	row := s.db.QueryRowContext(ctx, "SELECT id, user_id, target_type, target_id, languages, active, delivery_time, timezone, last_delivered_at, created_at FROM subscribers WHERE target_type = ? AND target_id = ?", targetType, targetID)
 	var sub Subscriber
-	if err := row.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.CreatedAt); err != nil {
+	if err := row.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.DeliveryTime, &sub.Timezone, &sub.LastDeliveredAt, &sub.CreatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil // Not subscribed or not found
 		}
@@ -248,7 +254,7 @@ func (s *Store) GetSubscriber(ctx context.Context, targetType, targetID string) 
 // GetActiveSubscribers returns all active subscribers.
 func (s *Store) GetActiveSubscribers(ctx context.Context) ([]Subscriber, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, user_id, target_type, target_id, languages, active, created_at FROM subscribers WHERE active = 1
+		SELECT id, user_id, target_type, target_id, languages, active, delivery_time, timezone, last_delivered_at, created_at FROM subscribers WHERE active = 1
 	`)
 	if err != nil {
 		return nil, err
@@ -258,12 +264,55 @@ func (s *Store) GetActiveSubscribers(ctx context.Context) ([]Subscriber, error) 
 	var subs []Subscriber
 	for rows.Next() {
 		var sub Subscriber
-		if err := rows.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.CreatedAt); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.UserID, &sub.TargetType, &sub.TargetID, &sub.Languages, &sub.Active, &sub.DeliveryTime, &sub.Timezone, &sub.LastDeliveredAt, &sub.CreatedAt); err != nil {
 			continue
 		}
 		subs = append(subs, sub)
 	}
 	return subs, nil
+}
+
+// UpdateLastDelivered marks the current time as last_delivered_at for a list of subscriber IDs.
+func (s *Store) UpdateLastDelivered(ctx context.Context, ids []int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(ids))
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		placeholders[i] = "?"
+		args[i] = id
+	}
+	query := fmt.Sprintf(`UPDATE subscribers SET last_delivered_at = CURRENT_TIMESTAMP WHERE id IN (%s)`, strings.Join(placeholders, ","))
+	_, err := s.db.ExecContext(ctx, query, args...)
+	return err
+}
+
+// GetRecentArticles retrieves all articles fetched since the specified time.
+func (s *Store) GetRecentArticles(ctx context.Context, since time.Time) ([]sources.Article, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, title, url, source, author, content, published_at, fetched_at, tags 
+		FROM articles 
+		WHERE fetched_at >= ?
+		ORDER BY fetched_at DESC
+	`, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var articles []sources.Article
+	for rows.Next() {
+		var a sources.Article
+		var tagsJSON string
+		var id int
+		if err := rows.Scan(&id, &a.Title, &a.URL, &a.Source, &a.Author, &a.Content, &a.PublishedAt, &a.FetchedAt, &tagsJSON); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(tagsJSON), &a.Tags)
+		articles = append(articles, a)
+	}
+	return articles, nil
 }
 
 // Close closes the database connection.

@@ -455,8 +455,7 @@ EOF
 Description=Timer for NewsBot AI Daily Digest
 
 [Timer]
-OnCalendar=*-*-* 08:00:00
-OnCalendar=*-*-* 20:00:00
+OnCalendar=hourly
 Persistent=true
 
 [Install]

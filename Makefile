@@ -3,7 +3,7 @@
 GO=go
 GOFLAGS=-trimpath -ldflags="-s -w"
 
-all: build-newsbot build-devkit build-watchbot
+all: build-newsbot build-devkit build-watchbot build-api
 
 build-newsbot:
 	$(GO) build $(GOFLAGS) -o bin/newsbot ./cmd/newsbot
@@ -13,6 +13,9 @@ build-devkit:
 
 build-watchbot:
 	$(GO) build $(GOFLAGS) -o bin/watchbot ./cmd/watchbot
+
+build-api:
+	$(GO) build $(GOFLAGS) -o bin/api ./cmd/api
 
 test:
 	$(GO) test ./... -v -count=1

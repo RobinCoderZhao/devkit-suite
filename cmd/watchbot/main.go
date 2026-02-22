@@ -131,6 +131,26 @@ func newLLMClient() llm.Client {
 		slog.Warn("LLM client creation failed", "error", err)
 		return nil
 	}
+
+	if fallbackKey := getEnv("FALLBACK_LLM_API_KEY", ""); fallbackKey != "" {
+		fallbackCfg := llm.Config{
+			Provider:    llm.Provider(getEnv("FALLBACK_LLM_PROVIDER", "minimax")),
+			APIKey:      fallbackKey,
+			BaseURL:     getEnv("FALLBACK_LLM_BASE_URL", ""),
+			Model:       getEnv("FALLBACK_LLM_MODEL", "MiniMax-M2.5"),
+			MaxRetries:  3,
+			Timeout:     60 * time.Second,
+			Temperature: 0.3,
+		}
+		fallbackClient, fallbackErr := llm.NewClient(fallbackCfg)
+		if fallbackErr == nil {
+			client = llm.NewFallbackClient(client, fallbackClient)
+			slog.Info("Successfully attached Fallback LLM Client to Watchbot")
+		} else {
+			slog.Warn("Failed to init fallback LLM Client", "error", fallbackErr)
+		}
+	}
+
 	return client
 }
 
@@ -184,6 +204,7 @@ func cmdAdd() {
 			GoogleAPIKey: os.Getenv("GOOGLE_API_KEY"),
 			GoogleCX:     os.Getenv("GOOGLE_CX"),
 			BingAPIKey:   os.Getenv("BING_API_KEY"),
+			BraveAPIKey:  os.Getenv("BRAVE_API_KEY"),
 		})
 
 		fmt.Printf("🤖 分析: \"%s\"\n", input)
@@ -621,6 +642,7 @@ func loadEmailConfig() notify.EmailConfig {
 		SMTPHost: getEnv("SMTP_HOST", ""),
 		SMTPPort: getEnv("SMTP_PORT", "587"),
 		From:     os.Getenv("SMTP_FROM"),
+		FromName: getEnv("SMTP_FROM_NAME", "DevKit WatchBot"),
 		Password: os.Getenv("SMTP_PASSWORD"),
 	}
 }

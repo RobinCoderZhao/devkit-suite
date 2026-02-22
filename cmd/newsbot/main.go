@@ -159,15 +159,13 @@ func runOnce() error {
 	registry.Register(sources.NewRSSSource("量子位", "https://www.qbitai.com/feed"))
 	registry.Register(sources.NewRSSSource("36Kr AI", "https://36kr.com/feed"))
 
-	// 2. Fetch articles
+	// 2. Fetch articles (every execution to keep DB fresh)
 	slog.Info("fetching articles from all sources")
 	articles, err := registry.FetchAll(ctx)
 	if err != nil {
 		return fmt.Errorf("fetch articles: %w", err)
 	}
-	slog.Info("fetched articles", "count", len(articles))
 
-	// 3. Store articles (returns only NEW articles not previously in DB)
 	db, err := store.New(cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -180,13 +178,62 @@ func runOnce() error {
 	}
 	slog.Info("saved articles", "new", len(newArticles), "total", len(articles))
 
-	// Skip analysis if no new articles (avoid duplicate emails and wasted tokens)
-	if len(newArticles) == 0 {
-		slog.Info("no new articles since last run, skipping analysis")
+	// 3. Find due subscribers
+	subscribers, _ := db.GetActiveSubscribers(ctx)
+
+	// Add legacy SMTP_TO as a zh subscriber if no DB subscribers exist
+	if len(subscribers) == 0 && cfg.Email.To != "" {
+		subscribers = append(subscribers, store.Subscriber{
+			ID:           -1, // Dummy ID
+			TargetType:   "email",
+			TargetID:     cfg.Email.To,
+			Languages:    "zh",
+			DeliveryTime: "08:00",
+			Timezone:     "UTC",
+			Active:       true,
+		})
+	}
+
+	var dueSubs []store.Subscriber
+	var dueIDs []int
+	nowUTC := time.Now().UTC()
+
+	for _, sub := range subscribers {
+		loc, err := time.LoadLocation(sub.Timezone)
+		if err != nil {
+			loc = time.UTC
+		}
+		localTime := nowUTC.In(loc)
+
+		expectedHour := 8
+		if parts := strings.Split(sub.DeliveryTime, ":"); len(parts) > 0 {
+			fmt.Sscanf(parts[0], "%d", &expectedHour)
+		}
+
+		if localTime.Hour() == expectedHour {
+			if sub.LastDeliveredAt == nil || time.Since(*sub.LastDeliveredAt) > 12*time.Hour {
+				dueSubs = append(dueSubs, sub)
+				if sub.ID > 0 {
+					dueIDs = append(dueIDs, sub.ID)
+				}
+			}
+		}
+	}
+
+	if len(dueSubs) == 0 {
+		slog.Info("no subscribers due for delivery this hour")
+		return nil
+	}
+	slog.Info("subscribers due for delivery", "count", len(dueSubs))
+
+	// 4. Retrieve last 24 hours of articles from DB
+	recentArticles, err := db.GetRecentArticles(ctx, nowUTC.Add(-24*time.Hour))
+	if err != nil || len(recentArticles) == 0 {
+		slog.Info("no recent articles to build digest")
 		return nil
 	}
 
-	// 4. Analyze ONLY new articles with LLM
+	// 5. Analyze articles with LLM for due subscribers
 	if cfg.LLM.APIKey == "" {
 		slog.Warn("LLM API key not set, skipping analysis")
 		return nil
@@ -196,30 +243,42 @@ func runOnce() error {
 	if err != nil {
 		return fmt.Errorf("create LLM client: %w", err)
 	}
-	defer llmClient.Close()
+	var finalClient = llmClient
 
-	a := analyzer.NewAnalyzer(llmClient)
-	digest, err := a.Analyze(ctx, newArticles)
+	if fallbackKey := getEnv("FALLBACK_LLM_API_KEY", ""); fallbackKey != "" {
+		fallbackCfg := llm.Config{
+			Provider:    llm.Provider(getEnv("FALLBACK_LLM_PROVIDER", "minimax")),
+			APIKey:      fallbackKey,
+			BaseURL:     getEnv("FALLBACK_LLM_BASE_URL", ""),
+			Model:       getEnv("FALLBACK_LLM_MODEL", "MiniMax-M2.5"),
+			MaxRetries:  3,
+			Timeout:     120 * time.Second,
+			Temperature: 0.3,
+		}
+		if fallbackCfg.Provider == "minimax" {
+			fallbackCfg.BaseURL = "https://api.minimax.io/v1"
+		}
+		fallbackClient, fallbackErr := llm.NewClient(fallbackCfg)
+		if fallbackErr == nil {
+			finalClient = llm.NewFallbackClient(llmClient, fallbackClient)
+			slog.Info("Successfully attached Fallback LLM Client to Newsbot")
+		} else {
+			slog.Warn("Failed to init fallback LLM Client", "error", fallbackErr)
+		}
+	}
+	defer finalClient.Close()
+
+	a := analyzer.NewAnalyzer(finalClient)
+	// We pass recent 24h articles to the analyzer
+	digest, err := a.Analyze(ctx, recentArticles)
 	if err != nil {
 		return fmt.Errorf("analyze articles: %w", err)
 	}
 	slog.Info("analysis complete", "headlines", len(digest.Headlines), "tokens", digest.TokensUsed, "cost", digest.Cost)
 
-	// 5. Get subscribers and determine needed languages
-	subscribers, _ := db.GetActiveSubscribers(ctx)
-
-	// Add legacy SMTP_TO as a zh subscriber if no DB subscribers exist
-	if len(subscribers) == 0 && cfg.Email.To != "" {
-		subscribers = append(subscribers, store.Subscriber{
-			Email:     cfg.Email.To,
-			Languages: "zh",
-			Active:    true,
-		})
-	}
-
-	// Collect unique languages needed
-	langSet := map[i18n.Language]bool{i18n.LangEN: true} // default English
-	for _, sub := range subscribers {
+	// Collect unique languages needed for due subscribers
+	langSet := map[i18n.Language]bool{i18n.LangEN: true}
+	for _, sub := range dueSubs {
 		for _, l := range sub.LanguageList() {
 			langSet[i18n.Language(l)] = true
 		}
@@ -228,46 +287,52 @@ func runOnce() error {
 	for l := range langSet {
 		neededLangs = append(neededLangs, l)
 	}
-	slog.Info("languages needed", "langs", neededLangs, "subscribers", len(subscribers))
 
 	// 6. Translate to all needed languages
-	translator := i18n.NewTranslator(llmClient)
+	translator := i18n.NewTranslator(finalClient)
 	digests := translator.TranslateAll(ctx, digest, neededLangs)
 	slog.Info("translation complete", "languages", len(digests))
 
-	// 7. Save all language versions
 	for lang, d := range digests {
 		if err := db.SaveDigest(ctx, d, string(lang)); err != nil {
 			slog.Warn("failed to save digest", "lang", lang, "error", err)
 		}
 	}
 
-	// 8. Publish to subscribers
-	if len(subscribers) > 0 && cfg.Email.Password != "" {
-		dispatcher := notify.NewDispatcher()
+	// 7. Publish to due subscribers
+	dispatcher := notify.NewDispatcher()
+	if cfg.Email.Password != "" {
 		dispatcher.SetEmailConfig(cfg.Email)
-		pub := publisher.NewPublisher(dispatcher)
+	}
+	pub := publisher.NewPublisher(dispatcher)
 
-		sent := 0
-		for _, sub := range subscribers {
-			for _, langStr := range sub.LanguageList() {
-				lang := i18n.Language(langStr)
-				d, ok := digests[lang]
-				if !ok {
-					d = digest // Fallback to Chinese
-				}
-				if err := pub.PublishToEmail(ctx, d, lang, sub.Email); err != nil {
-					slog.Error("email send failed", "email", sub.Email, "lang", lang, "error", err)
+	sent := 0
+	for _, sub := range dueSubs {
+		for _, langStr := range sub.LanguageList() {
+			lang := i18n.Language(langStr)
+			d, ok := digests[lang]
+			if !ok {
+				d = digest
+			}
+
+			notifier := publisher.GetNotifier(sub.TargetType, pub)
+			if notifier != nil {
+				if err := notifier.Send(ctx, sub.TargetID, d, lang); err != nil {
+					slog.Error("send failed", "targetType", sub.TargetType, "targetID", sub.TargetID, "lang", lang, "error", err)
 				} else {
-					slog.Info("email sent", "email", sub.Email, "lang", lang)
+					slog.Info("send success", "targetType", sub.TargetType, "targetID", sub.TargetID, "lang", lang)
 					sent++
 				}
 			}
 		}
-		slog.Info("digest published", "emails_sent", sent)
-	} else {
-		// Print to stdout if no subscribers/email configured
-		fmt.Println(publisher.FormatDigest(digest, i18n.LangEN))
+	}
+	slog.Info("digest published", "emails_sent", sent)
+
+	// 8. Update delivery timestamps
+	if len(dueIDs) > 0 {
+		if err := db.UpdateLastDelivered(ctx, dueIDs); err != nil {
+			slog.Error("failed to update last delivered timestamps", "error", err)
+		}
 	}
 
 	return nil
@@ -277,11 +342,16 @@ func runOnce() error {
 
 func cmdSubscribe() error {
 	email, lang := "", "zh"
+	deliveryTime, timezone := "08:00", "UTC"
 	for _, arg := range os.Args[2:] {
 		if strings.HasPrefix(arg, "--email=") {
 			email = strings.TrimPrefix(arg, "--email=")
 		} else if strings.HasPrefix(arg, "--lang=") {
 			lang = strings.TrimPrefix(arg, "--lang=")
+		} else if strings.HasPrefix(arg, "--time=") {
+			deliveryTime = strings.TrimPrefix(arg, "--time=")
+		} else if strings.HasPrefix(arg, "--tz=") {
+			timezone = strings.TrimPrefix(arg, "--tz=")
 		}
 	}
 	if email == "" {
@@ -303,7 +373,7 @@ func cmdSubscribe() error {
 	}
 	defer db.Close()
 
-	if err := db.AddSubscriber(context.Background(), email, langCSV); err != nil {
+	if err := db.AddSubscriber(context.Background(), 0, "email", email, langCSV, deliveryTime, timezone); err != nil {
 		return fmt.Errorf("add subscriber: %w", err)
 	}
 
@@ -332,7 +402,7 @@ func cmdUnsubscribe() error {
 	}
 	defer db.Close()
 
-	if err := db.RemoveSubscriber(context.Background(), email); err != nil {
+	if err := db.RemoveSubscriberByTarget(context.Background(), "email", email); err != nil {
 		return fmt.Errorf("remove subscriber: %w", err)
 	}
 
@@ -365,7 +435,7 @@ func cmdListSubscribers() error {
 		for _, l := range langs {
 			langNames = append(langNames, fmt.Sprintf("%s(%s)", l, i18n.LanguageName(i18n.Language(l))))
 		}
-		fmt.Printf("  📧 %s — %s\n", s.Email, strings.Join(langNames, ", "))
+		fmt.Printf("  🔹 [%s] %s — %s\n", s.TargetType, s.TargetID, strings.Join(langNames, ", "))
 	}
 	return nil
 }

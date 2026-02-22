@@ -16,6 +16,7 @@ type EmailConfig struct {
 	SMTPHost string // e.g. "smtp.gmail.com"
 	SMTPPort string // e.g. "465" or "587"
 	From     string // sender email
+	FromName string // Display name for sender email
 	Password string // SMTP password or app-specific password
 	To       string // comma-separated recipient emails
 }
@@ -46,7 +47,7 @@ func (e *emailNotifier) Send(ctx context.Context, msg Message) error {
 		recipients[i] = strings.TrimSpace(recipients[i])
 	}
 
-	body := buildEmailBody(e.cfg.From, recipients, msg)
+	body := buildEmailBody(e.cfg.From, e.cfg.FromName, recipients, msg)
 
 	var client *smtp.Client
 	var err error
@@ -134,11 +135,16 @@ func encodeRFC2047(s string) string {
 	return "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(s)) + "?="
 }
 
-func buildEmailBody(from string, to []string, msg Message) string {
+func buildEmailBody(from, fromName string, to []string, msg Message) string {
 	var sb strings.Builder
 
+	senderName := "DevKit Bot"
+	if fromName != "" {
+		senderName = fromName
+	}
+
 	sb.WriteString(fmt.Sprintf("From: =?UTF-8?B?%s?= <%s>\r\n",
-		base64.StdEncoding.EncodeToString([]byte("DevKit NewsBot")), from))
+		base64.StdEncoding.EncodeToString([]byte(senderName)), from))
 	sb.WriteString(fmt.Sprintf("To: %s\r\n", strings.Join(to, ", ")))
 	sb.WriteString(fmt.Sprintf("Subject: %s\r\n", encodeRFC2047(msg.Title)))
 	sb.WriteString("MIME-Version: 1.0\r\n")

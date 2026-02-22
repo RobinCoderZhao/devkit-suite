@@ -29,6 +29,7 @@ type Competitor struct {
 	UserID    int
 	Name      string
 	Domain    string
+	Status    string
 	CreatedAt time.Time
 }
 
@@ -59,9 +60,9 @@ func (s *Store) AddCompetitor(ctx context.Context, userID int, name, domain stri
 // GetCompetitor returns a competitor for a user by name.
 func (s *Store) GetCompetitor(ctx context.Context, userID int, name string) (*Competitor, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, user_id, name, domain, created_at FROM competitors WHERE user_id = ? AND name = ? COLLATE NOCASE`, userID, name)
+		`SELECT id, user_id, name, domain, status, created_at FROM competitors WHERE user_id = ? AND name = ? COLLATE NOCASE`, userID, name)
 	c := &Competitor{}
-	if err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.Domain, &c.CreatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.Domain, &c.Status, &c.CreatedAt); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -73,7 +74,7 @@ func (s *Store) GetCompetitor(ctx context.Context, userID int, name string) (*Co
 // ListCompetitorsByUser returns all competitors for a specific user.
 func (s *Store) ListCompetitorsByUser(ctx context.Context, userID int) ([]Competitor, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, user_id, name, domain, created_at FROM competitors WHERE user_id = ? ORDER BY name`, userID)
+		`SELECT id, user_id, name, domain, status, created_at FROM competitors WHERE user_id = ? ORDER BY name`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -81,12 +82,61 @@ func (s *Store) ListCompetitorsByUser(ctx context.Context, userID int) ([]Compet
 	var result []Competitor
 	for rows.Next() {
 		var c Competitor
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Domain, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Domain, &c.Status, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		result = append(result, c)
 	}
 	return result, nil
+}
+
+// DeleteCompetitor removes a competitor and all its associated data (Pages, Snapshots, Analyses, Alert Rules).
+func (s *Store) DeleteCompetitor(ctx context.Context, userID int, compID int) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM competitors WHERE id = ? AND user_id = ?`, compID, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("competitor not found or access denied")
+	}
+	return nil
+}
+
+// FreezeExcessTargets locks competitors beyond the allowed limit by sorting via created_at.
+func (s *Store) FreezeExcessTargets(ctx context.Context, userID int, limit int) error {
+	// 1. Mark the oldest 'limit' targets as active
+	_, err := s.db.ExecContext(ctx, `
+		UPDATE competitors SET status = 'active'
+		WHERE user_id = ? AND id IN (
+			SELECT id FROM competitors WHERE user_id = ? ORDER BY created_at ASC LIMIT ?
+		)`, userID, userID, limit)
+	if err != nil {
+		return err
+	}
+
+	// 2. Mark the rest as frozen
+	_, err = s.db.ExecContext(ctx, `
+		UPDATE competitors SET status = 'frozen'
+		WHERE user_id = ? AND id NOT IN (
+			SELECT id FROM competitors WHERE user_id = ? ORDER BY created_at ASC LIMIT ?
+		)`, userID, userID, limit)
+
+	// 3. Deactivate smart alerts if downgraded to free
+	if limit <= 3 { // Assuming 3 is free tier limit
+		_, _ = s.db.ExecContext(ctx, `UPDATE alert_rules SET is_active = 0 WHERE user_id = ?`, userID)
+	}
+	return err
+}
+
+// UnfreezeAllTargets restores all competitors and smart alerts for pro users.
+func (s *Store) UnfreezeAllTargets(ctx context.Context, userID int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE competitors SET status = 'active' WHERE user_id = ?`, userID)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE alert_rules SET is_active = 1 WHERE user_id = ?`, userID)
+	return err
 }
 
 // --- Pages ---
@@ -151,6 +201,23 @@ func (s *Store) GetPagesByCompetitor(ctx context.Context, competitorID int) ([]P
 		result = append(result, p)
 	}
 	return result, nil
+}
+
+// DeletePage removes a specific tracked page.
+func (s *Store) DeletePage(ctx context.Context, userID int, compID int, pageID int) error {
+	res, err := s.db.ExecContext(ctx, `
+		DELETE FROM pages 
+		WHERE id = ? AND competitor_id = ? AND competitor_id IN (
+			SELECT id FROM competitors WHERE user_id = ?
+		)`, pageID, compID, userID)
+	if err != nil {
+		return err
+	}
+	rows, _ := res.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("page not found or access denied")
+	}
+	return nil
 }
 
 // GetAllActivePages retrieves all monitored pages (Phase 1 simplistic pipeline logic).
@@ -220,25 +287,25 @@ func (s *Store) GetLatestSnapshot(ctx context.Context, pageID int) (id int, cont
 
 // Change represents a detected change record (mapped to analyses table).
 type Change struct {
-	ID            int
-	PageID        int
-	OldSnapshotID sql.NullInt64 // Can be null for first snapshot
-	NewSnapshotID int
-	Severity      string
-	Analysis      string
-	DiffUnified   string
-	CreatedAt     time.Time
+	ID            int           `json:"id"`
+	PageID        int           `json:"page_id"`
+	OldSnapshotID sql.NullInt64 `json:"old_snapshot_id"` // Can be null for first snapshot
+	NewSnapshotID int           `json:"new_snapshot_id"`
+	Severity      string        `json:"severity"`
+	Analysis      string        `json:"analysis"`
+	DiffUnified   string        `json:"diff_unified"`
+	CreatedAt     time.Time     `json:"created_at"`
 
 	// Synthesized fields for diff stats (extract from DiffUnified or add to schema later)
-	Additions int
-	Deletions int
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
 
 	// Populated by join for digest
-	CompetitorID   int
-	CompetitorName string
-	PageURL        string
-	PageType       string
-	UserID         int
+	CompetitorID   int    `json:"competitor_id"`
+	CompetitorName string `json:"competitor_name"`
+	PageURL        string `json:"page_url"`
+	PageType       string `json:"page_type"`
+	UserID         int    `json:"user_id"`
 }
 
 // SaveChange records a detected change.
