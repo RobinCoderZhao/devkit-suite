@@ -292,11 +292,11 @@ type Change struct {
 	OldSnapshotID sql.NullInt64 `json:"old_snapshot_id"` // Can be null for first snapshot
 	NewSnapshotID int           `json:"new_snapshot_id"`
 	Severity      string        `json:"severity"`
-	Analysis      string        `json:"analysis"`
+	Analysis      string        `json:"analysis"` // Now holds the JSON payload
 	DiffUnified   string        `json:"diff_unified"`
 	CreatedAt     time.Time     `json:"created_at"`
 
-	// Synthesized fields for diff stats (extract from DiffUnified or add to schema later)
+	// Synthesized fields for diff stats
 	Additions int `json:"additions"`
 	Deletions int `json:"deletions"`
 

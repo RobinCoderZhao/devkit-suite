@@ -347,21 +347,33 @@ func (gp *GlobalPipeline) analyzeDiff(ctx context.Context, page PageWithMeta, di
 		return diff.Summary(), "important"
 	}
 
-	prompt := fmt.Sprintf(`分析 "%s"（%s 页面）的变更，直接列出核心商业变化。
+	prompt := fmt.Sprintf(`分析 "%s"（%s 页面）的变更，提取高价值商业情报。
 
 变更统计：+%d / -%d 行
-
 Diff：
 %s
 
-【严格格式要求】
-扮演资深商业战略分析师。你的目标是过滤噪音，只提取有商业价值的情报。
-1. 若变动只是：导航栏调整、UI代码重构、CSS更改、无意义的文案微调、Footer链接变动等，请直接返回 "目前仅检测到无商业价值的常规页面维护。"
-2. 若检测到：未发布/新产品的增删、价格体系变动、核心额度升降、新功能上线等，请按以下格式提取：
-   - 禁止任何废话或前缀，第一个字必须是"•"
-   - 用 2-5 个 • 要点列出具体的商业变化（务必标明具体模型名称、价格数字、功能名）
-3. 中文输出，总字数 300 字内。
-4. 最后一行必须单独写（独立一行）：影响评级：CRITICAL (价格/重大变动) 或 IMPORTANT (小功能) 或 MINOR (全是噪音)`,
+【严格输出格式】
+你必须且只能输出合法的 JSON 格式，不要包含任何 Markdown 标记 (如: json)，不要有任何前言后语。
+
+JSON 结构如下：
+{
+  "change_type": "pricing_change" | "feature_release" | "messaging_pivot" | "minor_update",
+  "severity": "critical" | "important" | "minor",
+  "structured_data": {
+     // 如果是 pricing_change，包含 {"tier": "...", "old_price": "...", "new_price": "..."}
+     // 如果是 feature_release，包含 {"feature_name": "...", "status": "beta/GA"}
+     // 如果是 messaging_pivot，包含 {"old_slogan": "...", "new_slogan": "..."}
+     // 如果是 minor_update，空对象 {} 即可
+  },
+  "analysis": "一段 200 字以内的精炼中文商业分析，直接说明上述变化对市场的具体影响或应对建议。"
+}
+
+判定标准：
+1. "pricing_change" (Critical): 任何价格数字、额度限制、套餐增删。
+2. "feature_release" (Important): 新产品线、核心功能点上线或下架。
+3. "messaging_pivot" (Important): 官网首屏核心 Slogan 重大修改，暗示战略转移。
+4. "minor_update" (Minor): Navbar微调、文案润色、UI更改、Footer改动等全是噪音。`,
 		page.CompetitorName, page.PageType,
 		diff.Stats.Additions, diff.Stats.Deletions,
 		truncate(diff.Unified, 4000),
@@ -369,7 +381,7 @@ Diff：
 
 	resp, err := gp.llmClient.Generate(ctx, &llm.Request{
 		Messages:    []llm.Message{{Role: "user", Content: prompt}},
-		MaxTokens:   8192,
+		MaxTokens:   4096,
 		Temperature: 0.1, // Lower temperature for more analytical precision
 	})
 	if err != nil {
@@ -377,37 +389,22 @@ Diff：
 		return diff.Summary(), "important"
 	}
 
-	// Debug log: what did the LLM return?
-	gp.logger.Info("LLM analysis result",
-		"page", page.CompetitorName,
-		"model", resp.Model,
-		"tokensIn", resp.TokensIn,
-		"tokensOut", resp.TokensOut,
-		"finishReason", resp.FinishReason,
-		"contentLen", len(resp.Content),
-	)
-
-	// Extract severity from the last line "影响评级：XXX"
-	severity := "important"
-	content := resp.Content
-	lines := strings.Split(content, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.ToUpper(strings.TrimSpace(lines[i]))
-		if line == "" {
-			continue
-		}
-		for _, s := range []string{"CRITICAL", "IMPORTANT", "MINOR"} {
-			if strings.Contains(line, s) {
-				severity = strings.ToLower(s)
-				// Remove the severity line from the analysis content
-				lines = append(lines[:i], lines[i+1:]...)
-				content = strings.TrimSpace(strings.Join(lines, "\n"))
-				goto done
-			}
-		}
-		break
+	// Make sure the content is just the JSON string
+	content := strings.TrimSpace(resp.Content)
+	if strings.HasPrefix(content, "```json") {
+		content = strings.TrimPrefix(content, "```json")
+		content = strings.TrimSuffix(content, "```")
+		content = strings.TrimSpace(content)
 	}
-done:
+
+	// Extract severity manually to fall back if JSON parsing fails later, but we assume the content is now valid JSON
+	severity := "important"
+	if strings.Contains(strings.ToLower(content), `"severity": "critical"`) {
+		severity = "critical"
+	} else if strings.Contains(strings.ToLower(content), `"severity": "minor"`) {
+		severity = "minor"
+	}
+
 	return content, severity
 }
 

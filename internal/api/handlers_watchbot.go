@@ -103,10 +103,20 @@ func (s *Server) handleDashboard() http.HandlerFunc {
 					if latestChange != nil {
 						dashComp.LatestChangeTime = &latestChange.CreatedAt
 						dashComp.LatestSeverity = latestChange.Severity
-						if len(latestChange.Analysis) > 60 {
-							dashComp.RecentAlertSnippet = latestChange.Analysis[:60] + "..."
+
+						// The Analysis field might now be a JSON string from Phase 1 Structural LLM Extraction
+						analysisText := latestChange.Analysis
+						var parsed map[string]interface{}
+						if err := json.Unmarshal([]byte(analysisText), &parsed); err == nil {
+							if val, ok := parsed["analysis"].(string); ok && val != "" {
+								analysisText = val
+							}
+						}
+
+						if len(analysisText) > 60 {
+							dashComp.RecentAlertSnippet = analysisText[:60] + "..."
 						} else {
-							dashComp.RecentAlertSnippet = latestChange.Analysis
+							dashComp.RecentAlertSnippet = analysisText
 						}
 					}
 				}

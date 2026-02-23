@@ -147,9 +147,7 @@ export default function CompetitorTimelinePage() {
                                 </CardHeader>
 
                                 <CardContent className="space-y-4">
-                                    <div className="text-sm bg-muted/40 p-3 rounded-lg border border-border/50 text-foreground/90 leading-relaxed font-medium">
-                                        {change.analysis}
-                                    </div>
+                                    <AnalysisDisplay analysisStr={change.analysis} />
 
                                     {change.diff_unified && (
                                         <div className="bg-zinc-950 rounded-lg overflow-hidden border border-zinc-800 shadow-inner">
@@ -182,6 +180,68 @@ export default function CompetitorTimelinePage() {
                     ))
                 )}
             </div>
+        </div>
+    );
+}
+
+// Subcomponent to parse and display structured JSON analysis
+function AnalysisDisplay({ analysisStr }: { analysisStr: string }) {
+    try {
+        const data = JSON.parse(analysisStr);
+        if (data.change_type) {
+            return (
+                <div className="space-y-3">
+                    {/* Visual Badge based on change type */}
+                    <div className="flex items-center gap-2 mb-2">
+                        {data.change_type === "pricing_change" && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-500/10 text-blue-600 border border-blue-500/20 text-xs font-bold uppercase tracking-wider">
+                                💰 Pricing Change
+                            </span>
+                        )}
+                        {data.change_type === "feature_release" && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-purple-500/10 text-purple-600 border border-purple-500/20 text-xs font-bold uppercase tracking-wider">
+                                ✨ Feature Release
+                            </span>
+                        )}
+                        {data.change_type === "messaging_pivot" && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/10 text-orange-600 border border-orange-500/20 text-xs font-bold uppercase tracking-wider">
+                                📢 Strategic Pivot
+                            </span>
+                        )}
+                        {data.change_type === "minor_update" && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-zinc-500/10 text-zinc-600 border border-zinc-500/20 text-xs font-bold uppercase tracking-wider">
+                                🔧 Minor Update
+                            </span>
+                        )}
+                    </div>
+                    
+                    {/* Analysis Narrative */}
+                    <div className="text-sm bg-muted/40 p-3 rounded-lg border border-border/50 text-foreground/90 leading-relaxed font-medium">
+                        {data.analysis}
+                    </div>
+
+                    {/* Structured Data Visualization */}
+                    {data.structured_data && Object.keys(data.structured_data).length > 0 && (
+                        <div className="bg-background rounded-md border p-3 mt-2 grid grid-cols-2 gap-2 text-sm shadow-sm">
+                            {Object.entries(data.structured_data).map(([key, val]) => (
+                                <div key={key} className="flex flex-col">
+                                    <span className="text-[10px] text-muted-foreground uppercase font-bold tracking-wider">{key.replace(/_/g, ' ')}</span>
+                                    <span className="font-semibold">{String(val)}</span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+    } catch (e) {
+        // Fallback for legacy plain text analysis
+    }
+
+    // Fallback View
+    return (
+        <div className="text-sm bg-muted/40 p-3 rounded-lg border border-border/50 text-foreground/90 leading-relaxed font-medium">
+            {analysisStr}
         </div>
     );
 }
