@@ -166,6 +166,17 @@ func runOnce() error {
 		return fmt.Errorf("fetch articles: %w", err)
 	}
 
+	// Filter out articles older than 48 hours to prevent old pinned news from being digested again.
+	var validArticles []sources.Article
+	for _, a := range articles {
+		// If published time is zero (unknown), or if it's within the last 48 hours, keep it.
+		if a.PublishedAt.IsZero() || time.Since(a.PublishedAt) < 48*time.Hour {
+			validArticles = append(validArticles, a)
+		}
+	}
+	slog.Info("filtered out old articles", "dropped", len(articles)-len(validArticles))
+	articles = validArticles
+
 	db, err := store.New(cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
