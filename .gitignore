@@ -7,6 +7,11 @@ bin/
 
 # Data
 data/
+newsbot.db
+backend.log
+
+# Temporary and Binaries
+tmp_*
 
 # Frontend Source Code
 frontend/
