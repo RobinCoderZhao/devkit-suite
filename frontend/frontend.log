@@ -1,0 +1,102 @@
+
+> frontend@0.1.0 dev
+> next dev
+
+▲ Next.js 16.1.6 (Turbopack)
+- Local:         http://localhost:3000
+- Network:       http://192.168.1.7:3000
+
+✓ Starting...
+⚠ The "middleware" file convention is deprecated. Please use "proxy" instead. Learn more: https://nextjs.org/docs/messages/middleware-to-proxy
+✓ Ready in 874ms
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/pricing 200 in 836ms (compile: 517ms, proxy.ts: 55ms, generate-params: 338ms, render: 264ms)
+(node:77472) [DEP0060] DeprecationWarning: The `util._extend` API is deprecated. Please use Object.assign() instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 663ms (compile: 542ms, proxy.ts: 14ms, generate-params: 457ms, render: 107ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/pricing 200 in 136ms (compile: 14ms, proxy.ts: 14ms, generate-params: 4ms, render: 107ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/register 200 in 2.3s (compile: 2.2s, proxy.ts: 7ms, generate-params: 489ms, render: 102ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 116ms (compile: 14ms, proxy.ts: 14ms, generate-params: 4ms, render: 88ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/register 200 in 134ms (compile: 15ms, proxy.ts: 16ms, generate-params: 6ms, render: 102ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 99ms (compile: 11ms, proxy.ts: 7ms, generate-params: 4ms, render: 81ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/register 200 in 104ms (compile: 9ms, proxy.ts: 8ms, generate-params: 3ms, render: 87ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 125ms (compile: 17ms, proxy.ts: 11ms, generate-params: 5ms, render: 97ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 203ms (compile: 15ms, proxy.ts: 16ms, generate-params: 5ms, render: 172ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/dashboard 200 in 1642ms (compile: 1417ms, proxy.ts: 7ms, generate-params: 470ms, render: 218ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/pricing 200 in 116ms (compile: 9ms, proxy.ts: 9ms, generate-params: 3ms, render: 98ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/dashboard 200 in 222ms (compile: 31ms, proxy.ts: 21ms, generate-params: 10ms, render: 170ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/login 200 in 97ms (compile: 12ms, proxy.ts: 6ms, generate-params: 4ms, render: 79ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/dashboard 200 in 140ms (compile: 13ms, proxy.ts: 5ms, generate-params: 5ms, render: 122ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 150ms (compile: 13ms, proxy.ts: 22ms, generate-params: 5ms, render: 115ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/login 200 in 63ms (compile: 15ms, proxy.ts: 1889µs, generate-params: 7ms, render: 46ms)
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/dashboard 200 in 65ms (compile: 19ms, proxy.ts: 6ms, generate-params: 4ms, render: 40ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 302ms (compile: 16ms, proxy.ts: 2ms, generate-params: 4ms, render: 284ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/login 200 in 142ms (compile: 27ms, proxy.ts: 3ms, generate-params: 6ms, render: 112ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/register 200 in 133ms (compile: 25ms, proxy.ts: 12ms, generate-params: 11ms, render: 96ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 122ms (compile: 21ms, proxy.ts: 4ms, generate-params: 14ms, render: 97ms)
+RootLayout invoked. Locale extracted: en
+getRequestConfig invoked. requestLocale extracted: en
+ GET /en/pricing 200 in 154ms (compile: 18ms, proxy.ts: 18ms, generate-params: 6ms, render: 118ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 157ms (compile: 30ms, proxy.ts: 14ms, generate-params: 9ms, render: 112ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 175ms (compile: 16ms, proxy.ts: 63ms, generate-params: 5ms, render: 97ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/login 200 in 123ms (compile: 15ms, proxy.ts: 11ms, generate-params: 4ms, render: 97ms)
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/dashboard 200 in 68ms (compile: 14ms, proxy.ts: 4ms, generate-params: 6ms, render: 50ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 105ms (compile: 10ms, proxy.ts: 7ms, generate-params: 2ms, render: 89ms)
+RootLayout invoked. Locale extracted: zh
+getRequestConfig invoked. requestLocale extracted: zh
+ GET /zh/pricing 200 in 173ms (compile: 19ms, proxy.ts: 27ms, generate-params: 10ms, render: 127ms)
+✓ Compiled in 366ms
+✓ Compiled in 162ms
+✓ Compiled in 145ms
+✓ Compiled in 403ms
